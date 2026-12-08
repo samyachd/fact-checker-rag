@@ -1,96 +1,167 @@
-Arborescence
-
-
-rag-fake-news/
-├── data/
-│   ├── raw/
-│   │   └── articles.csv
-│   ├── processed/
-│   │   └── chunks.csv
-│   └── embeddings/
-│       └── chromadb/
-├── src/
-│   ├── preprocessing/
-│   │   ├── __init__.py
-│   │   ├── clean_text.py
-│   │   ├── chunk_text.py
-│   │   └── tests_preprocessing.py
-│   ├── embeddings/
-│   │   ├── __init__.py
-│   │   ├── embedder.py
-│   │   └── chromadb_manager.py
-│   ├── rag/
-│   │   ├── __init__.py
-│   │   ├── retriever.py
-│   │   ├── generator.py
-│   │   └── prompt_builder.py
-│   ├── interface/
-│   │   ├── __init__.py
-│   │   ├── cli.py
-│   │   └── streamlit_app.py
-│   └── evaluation/
-│       ├── __init__.py
-│       └── evaluate.py
-├── notebooks/
-│   └── exploration.ipynb
-├── tests/
-│   ├── test_preprocessing.py
-│   ├── test_embeddings.py
-│   ├── test_retrieval.py
-│   └── test_generation.py
-├── .gitignore
-├── requirements.txt
-├── README.md
-└── main.py
-
-
-
 # 🧠 RAG Fake News Detector
 
-## 🎯 Objectif
-Ce projet implémente un **système de détection de fake news** basé sur une approche **Retrieval-Augmented Generation (RAG)**.  
-Le but est de vérifier la véracité d’un texte en le comparant à des articles labellisés (`TRUE` ou `FAKE`) stockés dans une base vectorielle **ChromaDB**, et d’obtenir un verdict justifié à l’aide d’un modèle de langage exécuté localement avec **Ollama**.
+Système de détection de fake news basé sur une approche **RAG (Retrieval-Augmented Generation)**.
+
+Un texte soumis par l'utilisateur est comparé à une base d'articles labellisés `TRUE` / `FAKE` stockés dans **ChromaDB**. Les passages les plus proches sont envoyés, avec leur label, à un modèle **Azure OpenAI** (`o4-mini`), qui rend un verdict accompagné d'une courte explication.
 
 ---
 
-## ⚙️ Architecture générale
+## ⚙️ Fonctionnement
 
-1. **Prétraitement des articles**
-   - Nettoyage, tokenisation et découpage des textes en *chunks* homogènes.
-   - Association de métadonnées (titre, label, source, etc.).
+1. **Nettoyage** (`clean`)
+   - Fusion de `Fake.csv` (label `0`) et `True.csv` (label `1`), puis suppression des doublons.
+   - Sur les colonnes `title` et `text` : URLs remplacées par `<URL>`, balises HTML et ponctuation supprimées, passage en minuscules, puis retrait des stopwords avec spaCy (`en_core_web_sm`, téléchargé automatiquement s'il manque).
 
-2. **Vectorisation et stockage**
-   - Chaque chunk est vectorisé via un modèle d’embedding (`o4-mini`) exécuté par Ollama.
-   - Les embeddings, textes et métadonnées sont stockés dans **ChromaDB**.
+2. **Découpage et embeddings** (`embed`)
+   - Découpage en *chunks* de 120 mots avec un chevauchement de 30 (modifiable).
+   - Vectorisation avec Azure OpenAI `text-embedding-3-small`, normalisation L2.
+   - Enregistrement par lots de 50 dans la collection ChromaDB `news_openai_collection`, avec les métadonnées `article_id`, `chunk_id`, `type`, `label` et `source`.
 
-3. **Recherche sémantique (retrieval)**
-   - Lors de l’analyse d’un nouvel article, le texte est vectorisé et comparé à la base.
-   - Les *k* chunks les plus similaires sont récupérés pour constituer le **contexte**.
+3. **Recherche** (`query`)
+   - La requête est nettoyée de la même manière que le corpus, puis vectorisée.
+   - Les **10 chunks** les plus proches sont récupérés avec leur label.
 
-4. **Génération du verdict (generation)**
-   - Un **prompt** est construit et envoyé à un modèle LLM local (`o4-mini`).
-   - Le modèle fournit un **verdict** (`TRUE`, `FAKE` ou `UNCERTAIN`) et une **explication courte**. En cas de forte hésitation le modèle est forcé à trancher si un label est en forte majorité (modifiable).
+4. **Génération du verdict**
+   - Le prompt contient les chunks préfixés de `[Label: TRUE]` ou `[Label: FAKE]` et demande au modèle de suivre le label majoritaire.
+   - Le modèle répond au format `VERDICT: TRUE / FAKE / UNCERTAIN` puis `EXPLANATION: ...`.
+   - Si la réponse est `UNCERTAIN`, le verdict est forcé quand un label domine nettement : `TRUE` si au moins 70 % des chunks sont TRUE, `FAKE` si au plus 30 % le sont.
 
-5. **Évaluation**
-   - Les résultats sont comparés aux labels réels pour mesurer la **précision**, le **rappel** et la **cohérence** du système.
+5. **Évaluation** (`query --evaluate`)
+   - Affiche le verdict du modèle, le verdict majoritaire des chunks (`TRUE` au-dessus de 55 %, `FAKE` sous 45 %, sinon `UNCERTAIN`), la part de chunks TRUE et la cohérence entre les deux verdicts.
 
 ---
 
-## 🧩 Technologies principales
+## 🗂️ Arborescence
+
+```
+rag_fake_news/
+├── main.py                        # Point d'entrée du CLI (Typer)
+├── src/
+│   ├── preprocessing/
+│   │   ├── __init__.py            # Chargement du modèle spaCy (mis en cache)
+│   │   ├── clean_text.py          # Classe PreProcessing (corpus et requête)
+│   │   └── chunk_text.py          # Découpage en chunks
+│   ├── embeddings/
+│   │   ├── open_client.py         # Client Azure OpenAI (embeddings + chat)
+│   │   ├── chromadb_manager.py    # Accès à ChromaDB
+│   │   └── embed_upsert_normalize.py
+│   ├── rag/
+│   │   ├── retriever.py           # Recherche des chunks similaires
+│   │   ├── prompt_builder.py      # Construction du prompt
+│   │   └── generator.py           # Appel au LLM et calcul du verdict
+│   ├── evaluation/
+│   │   └── evaluate.py            # Affichage des indicateurs de cohérence
+│   └── interface/
+│       ├── cli.py                 # Commandes clean / embed / query
+│       └── streamlit_app.py       # Interface web (en cours, voir limites)
+├── tests/
+├── data/                          # Non versionné (voir ci-dessous)
+├── Dockerfile
+├── pyproject.toml / uv.lock
+└── requirements.txt
+```
+
+Le dossier `data/` est ignoré par git. Il faut le créer avec cette structure :
+
+```
+data/
+├── raw/
+│   ├── Fake.csv        # colonnes attendues : title, text
+│   └── True.csv
+├── processed/          # contiendra Cleaned.csv
+└── embeddings/         # base ChromaDB persistante
+```
+
+---
+
+## 🧩 Technologies
 
 | Composant | Rôle |
-|------------|------|
-| **Python 3.11+** | Langage principal |
-| **o4-mini** | Exécution locale des modèles LLM & embeddings |
-| **ChromaDB** | Base vectorielle pour le stockage et la recherche sémantique |
-| **Scikit-learn** | Évaluation des performances |
-| **NumPy / Pandas** | Traitement des données |
+|---|---|
+| **Python 3.12** | Langage principal |
+| **Azure OpenAI** | Embeddings (`text-embedding-3-small`) et génération (`o4-mini`) |
+| **ChromaDB** | Base vectorielle persistante |
+| **spaCy** | Suppression des stopwords |
+| **Pandas / NumPy** | Traitement des données |
+| **Typer** | Interface en ligne de commande |
+| **Streamlit** | Interface web (en cours) |
 
 ---
 
 ## 📦 Installation
 
 ### 1. Cloner le projet
+
 ```bash
-git clone https://github.com/https://github.com/samyachd/rag_fake_news/rag_fake_news.git
-cd rag_fake_news
+git clone https://github.com/samyachd/fact-checker-rag.git
+cd fact-checker-rag
+```
+
+### 2. Installer les dépendances
+
+Avec [uv](https://docs.astral.sh/uv/) (recommandé) :
+
+```bash
+uv sync
+```
+
+Ou avec pip :
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 3. Configurer Azure OpenAI
+
+Créer un fichier `.env` à la racine (il est ignoré par git) :
+
+```env
+AZURE_OPENAI_API_KEY=votre_cle
+AZURE_OPENAI_ENDPOINT=https://<votre-ressource>.openai.azure.com/
+AZURE_OPENAI_API_VERSION=<version-de-l-api>
+```
+
+La ressource Azure doit exposer deux déploiements nommés `text-embedding-3-small` et `o4-mini`.
+
+---
+
+## 🚀 Utilisation
+
+Toutes les commandes se lancent **depuis la racine du projet**, car les chemins sont relatifs.
+
+```bash
+# 1. Nettoyer les CSV bruts -> data/processed/Cleaned.csv
+python main.py clean --path-true data/raw/True.csv
+
+# 2. Découper, vectoriser et indexer dans ChromaDB
+python main.py embed
+python main.py embed --chunk-size 160 --overlap 30   # paramètres personnalisés
+
+# 3. Vérifier une affirmation (le texte est demandé au clavier)
+python main.py query
+python main.py query --evaluate                      # affiche aussi les indicateurs
+```
+
+Avec uv, remplacer `python` par `uv run python`. `python main.py --help` liste les commandes et leurs options.
+
+Exemple de sortie :
+
+```
+VERDICT: TRUE
+EXPLANATION: The majority of retrieved chunks labeled TRUE support the statement...
+```
+
+---
+
+## ⚠️ Limites connues
+
+- **Corpus tronqué** : `chunk_text.py` ne garde que les 5 premiers articles (`df.head(5)`, reste de débogage). Il faut retirer cette ligne pour indexer tout le corpus.
+- **Une seule colonne découpée** : seule la dernière colonne de `COLS` (`text`) est effectivement découpée. Le `title` n'est pas indexé.
+- **`clean` sans option** : la valeur par défaut de `--path-true` est mal définie. Il faut passer `--path-true` explicitement, comme dans l'exemple ci-dessus.
+- **Streamlit** : `streamlit_app.py` n'est pas fonctionnel pour l'instant (import de `Path` erroné, appels sans client, nom de collection différent de celui du CLI).
+- **Docker** : le `CMD` du `Dockerfile` pointe vers un script qui n'existe pas. L'image doit être lancée avec une commande explicite, par exemple `docker run --env-file .env -v ./data:/app/data <image> python main.py query`.
+- **Nature du verdict** : le prompt demande au modèle de suivre le label majoritaire des chunks. Le verdict reflète donc la proximité avec des articles déjà labellisés, pas une vérification des faits.
+- **Évaluation** : aucune métrique globale (précision, rappel) n'est calculée sur un jeu de test pour l'instant. Seule la cohérence par requête est affichée.
+- **Tests** : la suite de tests est encore embryonnaire.
